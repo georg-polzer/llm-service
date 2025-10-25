@@ -119,20 +119,34 @@ export class LLMService {
 
     // Check if the response contains tool calls and execute them
     if (useTools) {
-      const toolCallsResult = await this.processToolCalls(responseContent);
-      if (toolCallsResult.hasToolCalls) {
-        // If we executed tools, ask the LLM to provide a final response with the tool results
-        const toolResultsMessage = `Previous response: ${responseContent}\n\nTool execution results:\n${toolCallsResult.results}\n\nPlease provide a complete answer to the user's question incorporating these tool results.`;
+      let currentResponse = responseContent;
+      let iterationCount = 0;
+      const maxIterations = 5; // Prevent infinite loops
+      
+      while (iterationCount < maxIterations) {
+        const toolCallsResult = await this.processToolCalls(currentResponse);
         
-        const finalMessages: OllamaMessage[] = [
+        if (!toolCallsResult.hasToolCalls) {
+          break; // No more tool calls to process
+        }
+        
+        // If we executed tools, ask the LLM to continue or provide final response
+        const toolResultsMessage = iterationCount === 0 
+          ? `Previous response: ${currentResponse}\n\nTool execution results:\n${toolCallsResult.results}\n\nPlease continue with any additional tool calls needed, or provide a complete answer to the user's question incorporating these results.`
+          : `Additional tool execution results:\n${toolCallsResult.results}\n\nPlease continue with any remaining tool calls needed, or provide a complete final answer.`;
+        
+        const continueMessages: OllamaMessage[] = [
           ...messages,
-          { role: 'assistant', content: responseContent },
+          { role: 'assistant', content: currentResponse },
           { role: 'user', content: toolResultsMessage }
         ];
         
-        const finalResponse = await this.ollama.generate(finalMessages);
-        responseContent = (finalResponse as any).message.content;
+        const continueResponse = await this.ollama.generate(continueMessages);
+        currentResponse = (continueResponse as any).message.content;
+        iterationCount++;
       }
+      
+      responseContent = currentResponse;
     }
 
     // Update conversation history
@@ -229,25 +243,63 @@ export class LLMService {
         prompt += capabilitiesPrompt;
         
         // Add instructions for tool usage
-        prompt += `\n\nTo use these tools, you can make tool calls by including JSON-RPC formatted requests in your response. When making tool calls, use the EXACT parameter names from the tool schemas.
+        prompt += `\n\nTo use these tools, you can make tool calls by including JSON-RPC formatted requests in your response. When making tool calls, use the EXACT parameter names and types from the tool schemas.
 
-For example, for the geocode tool, use the parameter name "query" (not "address"):
+IMPORTANT ROUTING WORKFLOW: For routing between place names, you must:
+1. First geocode the origin place name to get coordinates [lon, lat]
+2. Then geocode the destination place name to get coordinates [lon, lat]  
+3. Finally use the route tool with the coordinate arrays (NOT place names)
 
+For example, for routing from place names:
+
+Step 1 - Geocode origin:
 \`\`\`json
 {
   "jsonrpc": "2.0",
-  "id": "unique-id",
+  "id": "geocode-origin",
   "method": "tools/call",
   "params": {
     "name": "geocode",
     "arguments": {
-      "query": "1600 Amphitheatre Parkway, Mountain View, CA"
+      "query": "Andorra la Vella"
     }
   }
 }
 \`\`\`
 
-Always refer to the tool schemas above to use the correct parameter names. The tool call will be executed and you'll receive the results to incorporate in your response.`;
+Step 2 - Geocode destination:
+\`\`\`json
+{
+  "jsonrpc": "2.0", 
+  "id": "geocode-destination",
+  "method": "tools/call",
+  "params": {
+    "name": "geocode",
+    "arguments": {
+      "query": "Ordino"
+    }
+  }
+}
+\`\`\`
+
+Step 3 - Route with coordinates:
+\`\`\`json
+{
+  "jsonrpc": "2.0",
+  "id": "route-call",
+  "method": "tools/call", 
+  "params": {
+    "name": "route",
+    "arguments": {
+      "origin": [1.5218, 42.5063],
+      "destination": [1.5339, 42.5564],
+      "mode": "bike"
+    }
+  }
+}
+\`\`\`
+
+Always refer to the tool schemas above to use the correct parameter names and types. The tool calls will be executed and you'll receive the results to incorporate in your response.`;
       }
     }
 
