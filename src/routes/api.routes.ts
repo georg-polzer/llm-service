@@ -1,0 +1,175 @@
+import express, { Request, Response } from 'express';
+import { LLMService } from '../services/llm.service.js';
+
+const router = express.Router();
+
+/**
+ * POST /api/chat
+ * Process a chat request
+ */
+router.post('/chat', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const llmService = req.app.get('llmService') as LLMService;
+    
+    const {
+      message,
+      conversationHistory,
+      useTools = true
+    } = req.body;
+
+    if (!message || typeof message !== 'string') {
+      res.status(400).json({
+        error: 'Message is required and must be a string'
+      });
+      return;
+    }
+
+    const response = await llmService.chat({
+      message,
+      conversationHistory,
+      useTools
+    });
+
+    res.json(response);
+  } catch (error) {
+    console.error('Chat error:', error);
+    res.status(500).json({
+      error: 'Failed to process chat request',
+      details: error instanceof Error ? error.message : String(error)
+    });
+  }
+});
+
+/**
+ * POST /api/chat/stream
+ * Process a streaming chat request
+ */
+router.post('/chat/stream', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const llmService = req.app.get('llmService') as LLMService;
+    
+    const {
+      message,
+      conversationHistory,
+      useTools = true
+    } = req.body;
+
+    if (!message || typeof message !== 'string') {
+      res.status(400).json({
+        error: 'Message is required and must be a string'
+      });
+      return;
+    }
+
+    // Set up Server-Sent Events
+    res.writeHead(200, {
+      'Content-Type': 'text/plain',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Cache-Control'
+    });
+
+    try {
+      const responseGenerator = llmService.chatStream({
+        message,
+        conversationHistory,
+        useTools,
+        stream: true
+      });
+
+      for await (const chunk of responseGenerator) {
+        res.write(`data: ${JSON.stringify({ content: chunk })}\n\n`);
+      }
+
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    } catch (streamError) {
+      res.write(`data: ${JSON.stringify({ error: streamError instanceof Error ? streamError.message : String(streamError) })}\n\n`);
+    }
+
+    res.end();
+  } catch (error) {
+    console.error('Streaming chat error:', error);
+    res.status(500).json({
+      error: 'Failed to process streaming chat request',
+      details: error instanceof Error ? error.message : String(error)
+    });
+  }
+});
+
+/**
+ * GET /api/capabilities
+ * Get available capabilities and tools
+ */
+router.get('/capabilities', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const llmService = req.app.get('llmService') as LLMService;
+    const capabilities = llmService.getCapabilities();
+    
+    res.json(capabilities);
+  } catch (error) {
+    console.error('Capabilities error:', error);
+    res.status(500).json({
+      error: 'Failed to get capabilities',
+      details: error instanceof Error ? error.message : String(error)
+    });
+  }
+});
+
+/**
+ * POST /api/tools/:toolName
+ * Execute a specific tool
+ */
+router.post('/tools/:toolName', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const llmService = req.app.get('llmService') as LLMService;
+    const { toolName } = req.params;
+    const { parameters = {} } = req.body;
+
+    if (!toolName) {
+      res.status(400).json({
+        error: 'Tool name is required'
+      });
+      return;
+    }
+
+    const result = await llmService.executeTool(toolName, parameters);
+    
+    res.json(result);
+  } catch (error) {
+    console.error(`Tool execution error for ${req.params.toolName}:`, error);
+    res.status(500).json({
+      error: `Failed to execute tool ${req.params.toolName}`,
+      details: error instanceof Error ? error.message : String(error)
+    });
+  }
+});
+
+/**
+ * GET /api/health
+ * Health check endpoint
+ */
+router.get('/health', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const llmService = req.app.get('llmService') as LLMService;
+    
+    // Basic health check - could be enhanced with more detailed checks
+    const capabilities = llmService.getCapabilities();
+    const isHealthy = capabilities && Object.keys(capabilities.tools).length >= 0;
+    
+    res.json({
+      status: isHealthy ? 'healthy' : 'unhealthy',
+      timestamp: new Date().toISOString(),
+      capabilities: capabilities
+    });
+  } catch (error) {
+    console.error('Health check error:', error);
+    res.status(503).json({
+      status: 'unhealthy',
+      timestamp: new Date().toISOString(),
+      error: error instanceof Error ? error.message : String(error)
+    });
+  }
+});
+
+export default router;

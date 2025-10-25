@@ -1,0 +1,14 @@
+{
+  "mcpServers": [
+    {
+      "name": "geospatial-mcp",
+      "description": "Geospatial analytics and mapping services",
+      "type": "http",
+      "url": "http://localhost:3333",
+      "enabled": true
+    }
+  ],
+  "systemPrompts": {
+    "default": "You are a helpful AI assistant with access to various tools and capabilities. When users ask questions that could benefit from external tools, analyze their request and use the appropriate tools to provide accurate and helpful responses."
+  }
+}
