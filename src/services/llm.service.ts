@@ -187,10 +187,20 @@ export class LLMService {
       return acc;
     }, {} as Record<string, string>);
     
+    // Flatten tools array for better compatibility
+    const allTools: any[] = [];
+    for (const [serverName, tools] of availableTools) {
+      allTools.push(...tools);
+    }
+    
     return {
       servers: Array.from(availableTools.keys()),
-      tools: Object.fromEntries(availableTools),
-      systemPrompts
+      tools: Object.fromEntries(availableTools), // Original nested format
+      allTools, // Flattened array of all tools
+      capabilities: allTools, // Alternative property name
+      systemPrompts,
+      hasCapabilities: allTools.length > 0,
+      toolCount: allTools.length
     };
   }
 
