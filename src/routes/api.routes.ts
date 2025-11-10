@@ -17,6 +17,14 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
       useTools = true
     } = req.body;
 
+    // Log the incoming request details
+    console.log('=== Incoming Chat Request ===');
+    console.log('Message:', message);
+    console.log('Conversation History:', conversationHistory ? `${conversationHistory.length} messages` : 'none');
+    console.log('Use Tools:', useTools);
+    console.log('Full Request Body:', JSON.stringify(req.body, null, 2));
+    console.log('==============================');
+
     if (!message || typeof message !== 'string') {
       res.status(400).json({
         error: 'Message is required and must be a string'
@@ -51,7 +59,7 @@ router.post('/chat/stream', async (req: Request, res: Response): Promise<void> =
     const {
       message,
       conversationHistory,
-      useTools = true
+      useTools = false
     } = req.body;
 
     if (!message || typeof message !== 'string') {
@@ -153,14 +161,14 @@ router.get('/health', async (req: Request, res: Response): Promise<void> => {
   try {
     const llmService = req.app.get('llmService') as LLMService;
     
-    // Basic health check - could be enhanced with more detailed checks
-    const capabilities = llmService.getCapabilities();
-    const isHealthy = capabilities && Object.keys(capabilities.tools).length >= 0;
+    // Simple health check - just verify service is initialized
+    // Don't call getCapabilities() as it includes system prompts that might trigger tool execution
+    const isHealthy = llmService && typeof llmService.getCapabilities === 'function';
     
     res.json({
       status: isHealthy ? 'healthy' : 'unhealthy',
       timestamp: new Date().toISOString(),
-      capabilities: capabilities
+      service: 'llm-service'
     });
   } catch (error) {
     console.error('Health check error:', error);

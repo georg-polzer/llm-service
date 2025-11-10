@@ -1,5 +1,7 @@
-import axios from 'axios';
+import axios, { AxiosInstance } from 'axios';
 import { EventEmitter } from 'events';
+import http from 'http';
+import https from 'https';
 
 export interface OllamaMessage {
   role: 'system' | 'user' | 'assistant';
@@ -35,6 +37,7 @@ export class OllamaService extends EventEmitter {
   private baseUrl: string;
   private model: string;
   private defaultOptions: OllamaOptions;
+  private httpClient: AxiosInstance;
 
   constructor(baseUrl: string, model: string, options: OllamaOptions = {}) {
     super();
@@ -47,6 +50,31 @@ export class OllamaService extends EventEmitter {
       num_ctx: 4096,
       ...options
     };
+
+    // Create persistent HTTP client with connection pooling and keep-alive
+    this.httpClient = axios.create({
+      baseURL: this.baseUrl,
+      timeout: 120000, // 2 minutes timeout for LLM responses
+      headers: {
+        'Content-Type': 'application/json',
+        'Connection': 'keep-alive'
+      },
+      // Enable connection pooling and keep-alive
+      httpAgent: new http.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 30000, // Keep connections alive for 30 seconds
+        maxSockets: 5, // Max 5 concurrent connections
+        maxFreeSockets: 2 // Keep 2 idle connections
+      }),
+      httpsAgent: new https.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 30000,
+        maxSockets: 5,
+        maxFreeSockets: 2
+      })
+    });
+
+    console.log(`Ollama service initialized with persistent connections to ${this.baseUrl}`);
   }
 
   /**
@@ -54,7 +82,7 @@ export class OllamaService extends EventEmitter {
    */
   async healthCheck(): Promise<boolean> {
     try {
-      const response = await axios.get(`${this.baseUrl}/api/tags`);
+      const response = await this.httpClient.get('/api/tags');
       const models = response.data.models || [];
       return models.some((m: any) => m.name === this.model);
     } catch (error) {
@@ -77,14 +105,27 @@ export class OllamaService extends EventEmitter {
       model: this.model,
       messages,
       options: requestOptions,
-      stream
+      stream,
+      keep_alive: '5m' // Keep model loaded for 5 minutes to avoid reload delays
     };
 
     try {
+      console.log(`=== Ollama Request (${stream ? 'streaming' : 'non-streaming'}) ===`);
+      console.log('Model:', this.model);
+      console.log('Keep alive: 5 minutes');
+      console.log('Options:', requestOptions);
+
       if (stream) {
         return this.generateStream(payload);
       } else {
-        const response = await axios.post(`${this.baseUrl}/api/chat`, payload);
+        const startTime = Date.now();
+        const response = await this.httpClient.post('/api/chat', payload);
+        const duration = Date.now() - startTime;
+        
+        console.log(`Ollama response received in ${duration}ms`);
+        console.log('Load duration:', response.data.load_duration ? `${response.data.load_duration / 1000000}ms` : 'N/A');
+        console.log('Total duration:', response.data.total_duration ? `${response.data.total_duration / 1000000}ms` : 'N/A');
+        
         return response.data;
       }
     } catch (error) {
@@ -98,7 +139,7 @@ export class OllamaService extends EventEmitter {
    */
   private async* generateStream(payload: any): AsyncGenerator<OllamaStreamResponse> {
     try {
-      const response = await axios.post(`${this.baseUrl}/api/chat`, payload, {
+      const response = await this.httpClient.post('/api/chat', payload, {
         responseType: 'stream'
       });
 
@@ -137,7 +178,7 @@ export class OllamaService extends EventEmitter {
     const modelName = model || this.model;
     
     try {
-      await axios.post(`${this.baseUrl}/api/pull`, {
+      await this.httpClient.post('/api/pull', {
         name: modelName
       });
       console.log(`Model ${modelName} pulled successfully`);
@@ -152,7 +193,7 @@ export class OllamaService extends EventEmitter {
    */
   async listModels(): Promise<string[]> {
     try {
-      const response = await axios.get(`${this.baseUrl}/api/tags`);
+      const response = await this.httpClient.get('/api/tags');
       return response.data.models?.map((m: any) => m.name) || [];
     } catch (error) {
       console.error('Failed to list models:', error);
@@ -207,5 +248,13 @@ export class OllamaService extends EventEmitter {
         yield chunk.message.content;
       }
     }
+  }
+
+  /**
+   * Cleanup method for graceful shutdown
+   */
+  async cleanup(): Promise<void> {
+    // Note: axios doesn't have a built-in cleanup method, but the HTTP agents will handle cleanup automatically
+    console.log('Ollama service cleanup complete');
   }
 }
