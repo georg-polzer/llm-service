@@ -15,6 +15,10 @@ export interface ChatResponse {
     result: any;
   }>;
   conversationHistory: OllamaMessage[];
+  geoJson?: Array<{
+    tool: string;
+    geoJson: any;
+  }>;
 }
 
 export interface StreamChatRequest extends ChatRequest {
@@ -129,6 +133,9 @@ export class LLMService {
     console.log('==================');
 
     // Check if the response contains tool calls and execute them
+    let allToolResults: Array<{ tool: string; result: any }> = [];
+    let allGeoJsonObjects: Array<{ tool: string; geoJson: any }> = [];
+    
     if (useTools) {
       let currentResponse = responseContent;
       let iterationCount = 0;
@@ -142,6 +149,10 @@ export class LLMService {
           console.log('No tool calls found in response');
           break; // No more tool calls to process
         }
+        
+        // Accumulate tool results and GeoJSON objects
+        allToolResults.push(...toolCallsResult.toolResults);
+        allGeoJsonObjects.push(...toolCallsResult.geoJsonObjects);
         
         console.log('Tool execution results:', toolCallsResult.results);
         
@@ -180,10 +191,28 @@ export class LLMService {
       { role: 'assistant' as const, content: responseContent }
     ];
 
-    return {
+    const result: ChatResponse = {
       response: responseContent,
       conversationHistory: updatedHistory
     };
+
+    // Add tool results if any were executed
+    if (allToolResults.length > 0) {
+      result.toolsUsed = allToolResults;
+    }
+
+    // Add GeoJSON objects if any were found
+    if (allGeoJsonObjects.length > 0) {
+      result.geoJson = allGeoJsonObjects;
+      console.log('=== Returning GeoJSON Objects ===');
+      console.log('Total GeoJSON objects:', allGeoJsonObjects.length);
+      allGeoJsonObjects.forEach((item, index) => {
+        console.log(`GeoJSON ${index + 1} from tool ${item.tool}:`, JSON.stringify(item.geoJson, null, 2));
+      });
+      console.log('================================');
+    }
+
+    return result;
   }
 
   /**
@@ -325,6 +354,8 @@ NEVER use placeholder values like '<insert address>' or '<insert coordinates>'. 
   private async processToolCalls(responseContent: string): Promise<{
     hasToolCalls: boolean;
     results: string;
+    toolResults: Array<{ tool: string; result: any }>;
+    geoJsonObjects: Array<{ tool: string; geoJson: any }>;
   }> {
     console.log('=== Processing Tool Calls ===');
     console.log('Response to scan for tools:', responseContent);
@@ -337,10 +368,17 @@ NEVER use placeholder values like '<insert address>' or '<insert coordinates>'. 
     
     if (matches.length === 0) {
       console.log('No tool calls detected');
-      return { hasToolCalls: false, results: '' };
+      return { 
+        hasToolCalls: false, 
+        results: '', 
+        toolResults: [], 
+        geoJsonObjects: [] 
+      };
     }
 
     let results = '';
+    const toolResults: Array<{ tool: string; result: any }> = [];
+    const geoJsonObjects: Array<{ tool: string; geoJson: any }> = [];
     for (let i = 0; i < matches.length; i++) {
       const match = matches[i];
       if (!match) continue;
@@ -397,6 +435,25 @@ NEVER use placeholder values like '<insert address>' or '<insert coordinates>'. 
           console.log('MCP Tool Result:', JSON.stringify(result.data, null, 2));
           console.log(`=== Tool ${name} Complete ===`);
           
+          // Store the tool result
+          toolResults.push({ tool: name, result: result.data });
+          
+          // Debug: Log the full result structure to understand what we're getting
+          console.log(`=== Debug: Full Tool Result Structure for ${name} ===`);
+          console.log('Result type:', typeof result.data);
+          console.log('Result keys:', result.data ? Object.keys(result.data) : 'null');
+          console.log('Full result:', JSON.stringify(result.data, null, 2));
+          console.log('==================================================');
+          
+          // Extract GeoJSON objects from the result
+          const extractedGeoJson = this.extractGeoJsonFromResult(result.data);
+          if (extractedGeoJson) {
+            geoJsonObjects.push({ tool: name, geoJson: extractedGeoJson });
+            console.log(`✓ Extracted GeoJSON from ${name}:`, JSON.stringify(extractedGeoJson, null, 2));
+          } else {
+            console.log(`✗ No GeoJSON found in result from ${name}`);
+          }
+          
           results += `\nTool: ${name}\nResult: ${JSON.stringify(result.data, null, 2)}\n`;
         } else {
           console.log('Tool call missing method or params, skipping');
@@ -409,11 +466,171 @@ NEVER use placeholder values like '<insert address>' or '<insert coordinates>'. 
 
     console.log('=== Tool Processing Complete ===');
     console.log('Total results length:', results.length);
+    console.log('GeoJSON objects found:', geoJsonObjects.length);
     
     return {
       hasToolCalls: results.length > 0,
-      results
+      results,
+      toolResults,
+      geoJsonObjects
     };
+  }
+
+  /**
+   * Extract GeoJSON objects from tool results
+   */
+  private extractGeoJsonFromResult(result: any): any | null {
+    console.log('=== GeoJSON Extraction Debug ===');
+    console.log('Input result type:', typeof result);
+    console.log('Input result:', JSON.stringify(result, null, 2));
+
+    if (!result) {
+      console.log('Result is null/undefined');
+      return null;
+    }
+
+    // Check if the result itself is a GeoJSON object
+    if (this.isGeoJson(result)) {
+      console.log('✓ Root object is GeoJSON');
+      return result;
+    }
+
+    // Check for MCP-style result with content array
+    if (result.content && Array.isArray(result.content)) {
+      console.log('📋 Found MCP-style result with content array');
+      
+      for (let i = 0; i < result.content.length; i++) {
+        const contentItem = result.content[i];
+        console.log(`Content item ${i + 1} type:`, contentItem.type);
+        
+        // Check text content for embedded GeoJSON
+        if (contentItem.type === 'text' && contentItem.text) {
+          console.log('📝 Checking text content for GeoJSON...');
+          console.log('Text content:', contentItem.text);
+          
+          // Try to parse as JSON
+          try {
+            const parsed = JSON.parse(contentItem.text);
+            if (this.isGeoJson(parsed)) {
+              console.log('✅ Found GeoJSON in text content!');
+              return parsed;
+            }
+          } catch (e) {
+            console.log('❌ Text content is not valid JSON');
+          }
+        }
+        
+        // Check resource links for GeoJSON
+        if (contentItem.type === 'resource_link' && 
+            contentItem.mimeType === 'application/geo+json' && 
+            contentItem.uri?.startsWith('data:application/geo+json;base64,')) {
+          console.log('🔗 Found GeoJSON resource link');
+          
+          try {
+            const base64Data = contentItem.uri.split(',')[1];
+            const jsonString = Buffer.from(base64Data, 'base64').toString('utf-8');
+            const parsed = JSON.parse(jsonString);
+            
+            if (this.isGeoJson(parsed)) {
+              console.log('✅ Successfully decoded GeoJSON from resource link!');
+              return parsed;
+            }
+          } catch (e) {
+            console.log('❌ Failed to decode base64 GeoJSON:', e);
+          }
+        }
+      }
+    }
+
+    // Check if result contains GeoJSON in common properties
+    const geoJsonProps = ['geojson', 'geoJson', 'GeoJSON', 'geometry', 'features', 'data', 'geom', 'geo'];
+    
+    for (const prop of geoJsonProps) {
+      if (result[prop]) {
+        console.log(`Checking property '${prop}':`, typeof result[prop]);
+        if (this.isGeoJson(result[prop])) {
+          console.log(`✓ Found GeoJSON in property '${prop}'`);
+          return result[prop];
+        }
+      }
+    }
+
+    // Check if it's an array containing GeoJSON objects
+    if (Array.isArray(result)) {
+      console.log('Result is an array, checking items...');
+      const geoJsonItems = result.filter(item => this.isGeoJson(item));
+      if (geoJsonItems.length > 0) {
+        console.log(`✓ Found ${geoJsonItems.length} GeoJSON items in array`);
+        return geoJsonItems.length === 1 ? geoJsonItems[0] : geoJsonItems;
+      }
+    }
+
+    // Recursively search nested objects
+    if (typeof result === 'object') {
+      console.log('Recursively searching nested objects...');
+      for (const key in result) {
+        if (result.hasOwnProperty(key)) {
+          console.log(`Checking nested key '${key}':`, typeof result[key]);
+          const nested = this.extractGeoJsonFromResult(result[key]);
+          if (nested) {
+            console.log(`✓ Found GeoJSON in nested key '${key}'`);
+            return nested;
+          }
+        }
+      }
+    }
+
+    console.log('✗ No GeoJSON found');
+    console.log('===============================');
+    return null;
+  }
+
+  /**
+   * Check if an object is a valid GeoJSON
+   */
+  private isGeoJson(obj: any): boolean {
+    if (!obj || typeof obj !== 'object') return false;
+
+    console.log('Checking if object is GeoJSON:', obj.type, obj.coordinates ? 'has coordinates' : 'no coordinates', obj.features ? 'has features' : 'no features');
+
+    // Check for GeoJSON type property
+    if (obj.type) {
+      const validTypes = ['Point', 'LineString', 'Polygon', 'MultiPoint', 
+                         'MultiLineString', 'MultiPolygon', 'GeometryCollection', 
+                         'Feature', 'FeatureCollection'];
+      
+      if (validTypes.includes(obj.type)) {
+        console.log(`✓ Valid GeoJSON type: ${obj.type}`);
+        return true;
+      }
+    }
+
+    // Check for coordinate arrays (basic geometry check)
+    if (obj.coordinates && Array.isArray(obj.coordinates)) {
+      console.log('✓ Has coordinates array');
+      return true;
+    }
+
+    // Check for features array (FeatureCollection)
+    if (obj.features && Array.isArray(obj.features)) {
+      console.log('✓ Has features array');
+      return true;
+    }
+
+    // Check for geometry property (Feature object)
+    if (obj.geometry && obj.geometry.type && obj.geometry.coordinates) {
+      console.log('✓ Has geometry with type and coordinates');
+      return true;
+    }
+
+    // Check if it's a coordinate point array [lon, lat]
+    if (Array.isArray(obj) && obj.length === 2 && 
+        typeof obj[0] === 'number' && typeof obj[1] === 'number') {
+      console.log('✓ Looks like coordinate pair');
+      return false; // Don't treat bare coordinate pairs as GeoJSON
+    }
+
+    return false;
   }
 
   /**

@@ -38,6 +38,16 @@ router.post('/chat', async (req: Request, res: Response): Promise<void> => {
       useTools
     });
 
+    // Log if GeoJSON data is being returned
+    if (response.geoJson && response.geoJson.length > 0) {
+      console.log('=== Returning Response with GeoJSON ===');
+      console.log('GeoJSON objects count:', response.geoJson.length);
+      response.geoJson.forEach((item, index) => {
+        console.log(`GeoJSON ${index + 1} from ${item.tool}:`, typeof item.geoJson);
+      });
+      console.log('=====================================');
+    }
+
     res.json(response);
   } catch (error) {
     console.error('Chat error:', error);
